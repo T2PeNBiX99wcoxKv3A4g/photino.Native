@@ -11,22 +11,55 @@
 
     NSURL *url = [[urlSchemeTask request] URL];
     char *urlUtf8 = (char *)[url.absoluteString UTF8String];
-    int numBytes;
-    char* contentType;
-    void* dotNetResponse = requestHandler(urlUtf8, &numBytes, &contentType);
 
-    NSInteger statusCode = dotNetResponse == NULL ? 404 : 200;
+    NSMutableString* requestHeaders = [NSMutableString string];
+    NSDictionary* requestHeadersIn = [[urlSchemeTask request] allHTTPHeaderFields];
+    for (NSString* name in requestHeadersIn)
+        [requestHeaders appendFormat:@"%@: %@\r\n", name, [requestHeadersIn objectForKey:name]];
 
-    NSString* nsContentType = [[NSString stringWithUTF8String:contentType] autorelease];
+    WebResourceResponse* answer = requestHandler(urlUtf8, (char *)[requestHeaders UTF8String]);
 
-    NSDictionary* headers = @{ @"Content-Type" : nsContentType, @"Cache-Control": @"no-cache" };
+    NSInteger statusCode = answer == NULL || answer->StatusCode == 0 ? 200 : answer->StatusCode;
+
+    NSMutableDictionary* headers = [[[NSMutableDictionary alloc] init] autorelease];
+
+    if (answer != NULL)
+    {
+        if (answer->ContentType != NULL)
+            [headers setObject:[NSString stringWithUTF8String:answer->ContentType] forKey:@"Content-Type"];
+
+        if (answer->Headers != NULL)
+        {
+            NSString* all = [NSString stringWithUTF8String:answer->Headers];
+            for (NSString* line in [all componentsSeparatedByString:@"\r\n"])
+            {
+                NSRange colon = [line rangeOfString:@":"];
+                if (colon.location == NSNotFound)
+                    continue;
+
+                NSString* name = [line substringToIndex:colon.location];
+                NSString* value = [[line substringFromIndex:colon.location + 1]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                [headers setObject:value forKey:name];
+            }
+        }
+    }
+
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:statusCode HTTPVersion:nil headerFields:headers];
     [urlSchemeTask didReceiveResponse:response];
-    [urlSchemeTask didReceiveData:[NSData dataWithBytes:dotNetResponse length:numBytes]];
+
+    if (answer != NULL)
+        [urlSchemeTask didReceiveData:[NSData dataWithBytes:answer->Body length:answer->BodyLength]];
+
     [urlSchemeTask didFinish];
 
-    free(dotNetResponse);
-    free(contentType);
+    if (answer != NULL)
+    {
+        free(answer->ContentType);
+        free(answer->Headers);
+        free((void*)answer->Body);
+        free(answer);
+    }
 }
 
 - (void)webView:(WKWebView *)webView stopURLSchemeTask:(id <WKURLSchemeTask>)urlSchemeTask

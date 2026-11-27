@@ -42,7 +42,26 @@ struct Monitor
 
 typedef void (*ACTION)();
 typedef void (*WebMessageReceivedCallback)(AutoString message);
-typedef void *(*WebResourceRequestedCallback)(AutoString url, int *outNumBytes, AutoString *outContentType);
+
+///<summary>What a custom scheme handler answers with: a status, headers and the body in memory.</summary>
+struct WebResourceResponse
+{
+	// Zero means 200: a handler that only returns a body leaves this alone.
+	int StatusCode;
+
+	// The type the browser shows, used by platforms whose scheme API cannot carry headers.
+	AutoString ContentType;
+
+	// The other headers, "Name: value" per line, CRLF separated. May be null.
+	AutoString Headers;
+
+	// The body in memory, and its length in bytes. May be null for an empty body.
+	const void *Body;
+	int BodyLength;
+};
+
+typedef WebResourceResponse *(*WebResourceRequestedCallback)(AutoString url, AutoString requestHeaders);
+
 typedef int (*GetAllMonitorsCallback)(const Monitor *monitor);
 typedef void (*ResizedCallback)(int width, int height);
 typedef void (*MaximizedCallback)();

@@ -1054,13 +1054,26 @@ void HandleCustomSchemeRequest(WebKitURISchemeRequest *request, gpointer user_da
 	WebResourceRequestedCallback webResourceRequestedCallback = (WebResourceRequestedCallback)user_data;
 
 	const gchar *uri = webkit_uri_scheme_request_get_uri(request);
-	int numBytes;
-	AutoString contentType;
-	void *dotNetResponse = webResourceRequestedCallback((AutoString)uri, &numBytes, &contentType);
-	GInputStream *stream = g_memory_input_stream_new_from_data(dotNetResponse, numBytes, NULL);
-	webkit_uri_scheme_request_finish(request, (GInputStream *)stream, -1, contentType);
+
+	// WebKit's scheme API carries a stream and a type but no headers or status, so a range request
+	// cannot be answered here. Ranged media keeps using the HTTP data plane on this platform.
+	WebResourceResponse *answer = webResourceRequestedCallback((AutoString)uri, nullptr);
+
+	if (answer == nullptr)
+	{
+		webkit_uri_scheme_request_finish_error(request,
+			g_error_new_literal(g_quark_from_static_string("photino"), 404, "Not Found"));
+		return;
+	}
+
+	GInputStream *stream = g_memory_input_stream_new_from_data(answer->Body, answer->BodyLength, NULL);
+	webkit_uri_scheme_request_finish(request, stream, answer->BodyLength, answer->ContentType);
 	g_object_unref(stream);
-	delete[] contentType;
+
+	g_free(answer->ContentType);
+	g_free(answer->Headers);
+	g_free((void *)answer->Body);
+	g_free(answer);
 }
 
 void Photino::AddCustomSchemeHandlers()

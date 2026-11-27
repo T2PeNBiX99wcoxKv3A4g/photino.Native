@@ -28,6 +28,58 @@ LPCWSTR CLASS_NAME = L"Photino";
 std::mutex invokeLockMutex;
 HINSTANCE Photino::_hInstance;
 HWND messageLoopRootWindowHandle;
+
+// The phrase WebView2 shows beside the status a custom scheme answered with.
+static const wchar_t* ReasonPhrase(int status)
+{
+	switch (status)
+	{
+	case 200: return L"OK";
+	case 204: return L"No Content";
+	case 206: return L"Partial Content";
+	case 301: return L"Moved Permanently";
+	case 304: return L"Not Modified";
+	case 400: return L"Bad Request";
+	case 403: return L"Forbidden";
+	case 404: return L"Not Found";
+	case 416: return L"Range Not Satisfiable";
+	case 500: return L"Internal Server Error";
+	default: return L"OK";
+	}
+}
+
+// The request's headers, as the "Name: value" lines a scheme handler sees.
+static std::wstring HeadersToString(ICoreWebView2HttpRequestHeaders* headers)
+{
+	std::wstring all;
+
+	if (headers == nullptr)
+		return all;
+
+	wil::com_ptr<ICoreWebView2HttpHeadersCollectionIterator> iterator;
+
+	if (FAILED(headers->GetIterator(&iterator)) || iterator == nullptr)
+		return all;
+
+	BOOL hasCurrent = FALSE;
+
+	while (SUCCEEDED(iterator->get_HasCurrentHeader(&hasCurrent)) && hasCurrent)
+	{
+		wil::unique_cotaskmem_string name;
+		wil::unique_cotaskmem_string value;
+
+		if (SUCCEEDED(iterator->GetCurrentHeader(&name, &value)) && name != nullptr && value != nullptr)
+			all += std::wstring(name.get()) + L": " + value.get() + L"\r\n";
+
+		BOOL hasNext = FALSE;
+
+		if (FAILED(iterator->MoveNext(&hasNext)) || !hasNext)
+			break;
+	}
+
+	return all;
+}
+
 std::map<HWND, Photino*> hwndToPhotino;
 wchar_t _webview2RuntimePath[MAX_PATH];
 
@@ -111,11 +163,13 @@ Photino::Photino(PhotinoInitParams* initParams)
 	_startUrl = NULL;
 	if (initParams->StartUrl != NULL)
 	{
-		_startUrl = new wchar_t[2048];
+		// The URL is as long as the caller's: a fixed buffer would be overwritten by a long one.
+		size_t startUrlLength = wcslen(initParams->StartUrl);
+		_startUrl = new wchar_t[startUrlLength + 1];
 		if (_startUrl == NULL) exit(0);
 		//AutoString wStartUrl = ToUTF16String(initParams->StartUrl);	//Conversion is done in Navigate method. Don't do it twice
 		//wcscpy(_startUrl, wStartUrl);
-		wcscpy(_startUrl, initParams->StartUrl);
+		wcscpy_s(_startUrl, startUrlLength + 1, initParams->StartUrl);
 	}
 
 	_startString = NULL;
@@ -1011,6 +1065,29 @@ void Photino::AttachWebView()
 	if (startupString.length() > 0)
 		options->put_AdditionalBrowserArguments(startupString.c_str());
 
+	// WebView2 refuses a scheme it has not been told about, even when the resource filter covers
+	// everything, so each custom scheme is registered as a secure one with an authority component.
+	std::vector<wil::com_ptr<ICoreWebView2CustomSchemeRegistration>> registrations;
+	Microsoft::WRL::ComPtr<ICoreWebView2EnvironmentOptions4> options4;
+
+	if (SUCCEEDED(options.As(&options4)) && !_customSchemeNames.empty())
+	{
+		for (const auto& scheme : _customSchemeNames)
+		{
+			auto registration = Microsoft::WRL::Make<CoreWebView2CustomSchemeRegistration>(scheme);
+			registration->put_TreatAsSecure(TRUE);
+			registration->put_HasAuthorityComponent(TRUE);
+			registrations.push_back(registration);
+		}
+
+		std::vector<ICoreWebView2CustomSchemeRegistration*> raw;
+
+		for (const auto& registration : registrations)
+			raw.push_back(registration.get());
+
+		options4->SetCustomSchemeRegistrations((UINT32)raw.size(), raw.data());
+	}
+
 	HRESULT envResult = CreateCoreWebView2EnvironmentWithOptions(runtimePath, _temporaryFilesPath, options.Get(),
 		Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
 			[&](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
@@ -1046,6 +1123,15 @@ void Photino::AttachWebView()
 
 						EventRegistrationToken webResourceRequestedToken;
 						_webviewWindow->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+
+						// A custom scheme is not covered by the catch-all filter, so each one is asked for.
+						for (const auto& scheme : _customSchemeNames)
+						{
+							std::wstring filter = std::wstring(scheme) + L"://*/*";
+							_webviewWindow->AddWebResourceRequestedFilter(filter.c_str(),
+								COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+						}
+
 						_webviewWindow->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
 							[&](ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args)
 							{
@@ -1063,20 +1149,37 @@ void Photino::AttachWebView()
 
 									if (it != _customSchemeNames.end() && _customSchemeCallback != NULL)
 									{
-										int numBytes;
-										AutoString contentType;
-										wil::unique_cotaskmem dotNetResponse(_customSchemeCallback((AutoString)uriString.c_str(), &numBytes, &contentType));
+										wil::com_ptr<ICoreWebView2HttpRequestHeaders> requestHeadersObject;
+										req->get_Headers(&requestHeadersObject);
+										std::wstring requestHeaders = HeadersToString(requestHeadersObject.get());
 
-										if (dotNetResponse != nullptr && contentType != nullptr)
+										wil::unique_cotaskmem_ptr<WebResourceResponse> answer(
+											_customSchemeCallback((AutoString)uriString.c_str(),
+												(AutoString)requestHeaders.c_str()));
+
+										if (answer != nullptr)
 										{
-											std::wstring contentTypeWS = contentType;
+											IStream* dataStream = SHCreateMemStream((BYTE*)answer->Body, answer->BodyLength);
 
-											IStream* dataStream = SHCreateMemStream((BYTE*)dotNetResponse.get(), numBytes);
+											int status = answer->StatusCode > 0 ? answer->StatusCode : 200;
+
+											std::wstring headers;
+											if (answer->ContentType != nullptr)
+												headers += std::wstring(L"Content-Type: ") + answer->ContentType + L"\r\n";
+											if (answer->Headers != nullptr)
+												headers += answer->Headers;
+											if (headers.size() >= 2 && headers.compare(headers.size() - 2, 2, L"\r\n") != 0)
+												headers += L"\r\n";
+											headers += L"Content-Length: " + std::to_wstring(answer->BodyLength);
+
 											wil::com_ptr<ICoreWebView2WebResourceResponse> response;
 											_webviewEnvironment->CreateWebResourceResponse(
-												dataStream, 200, L"OK", (L"Content-Type: " + contentTypeWS).c_str(),
-												&response);
+												dataStream, status, ReasonPhrase(status), headers.c_str(), &response);
 											args->put_Response(response.get());
+
+											CoTaskMemFree(answer->ContentType);
+											CoTaskMemFree(answer->Headers);
+											CoTaskMemFree((void*)answer->Body);
 										}
 									}
 								}
