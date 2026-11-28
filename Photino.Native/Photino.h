@@ -234,7 +234,7 @@ public:
 	void FocusWebView2();
 	void NotifyWebView2WindowMove();
 	void GetNotificationsEnabled(bool* enabled);
-	AutoString ToUTF16String(AutoString source);
+	std::wstring ToUTF16String(AutoString source);
 	AutoString ToUTF8String(AutoString source);
 	int _minWidth;
 	int _minHeight;

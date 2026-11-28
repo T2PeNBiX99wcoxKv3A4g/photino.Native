@@ -95,7 +95,7 @@ PhotinoDialog::~PhotinoDialog()
 }
 
 template<typename T>
-T* Create(HRESULT* hResult, AutoString title, AutoString defaultPath)
+T* Create(HRESULT* hResult, const wchar_t* title, const wchar_t* defaultPath)
 {
 	static_assert(std::is_base_of<IFileDialog, T>::value, "T must inherit from IFileDialog");
 	T* pfd = nullptr;
@@ -121,19 +121,27 @@ T* Create(HRESULT* hResult, AutoString title, AutoString defaultPath)
 
 void AddFilters(IFileDialog* pfd, wchar_t** filters, const int filterCount, Photino* wndInstance)
 {
+	// The dialog reads the specs while it is created, so the strings have to outlive this call.
+	std::vector<std::wstring> buffers;
+	buffers.reserve((size_t)filterCount);
 	std::vector<COMDLG_FILTERSPEC> specs;
-	for (int i = 0; i < filterCount; i++) {
-		auto* filter = new wchar_t[MAX_PATH];
-		AutoString wFilter = wndInstance->ToUTF16String(filters[i]);
-		wcscpy_s(filter, MAX_PATH, wFilter);
+	specs.reserve((size_t)filterCount);
 
-		const wchar_t* filterName = wcstok_s(filter, L"|", &filter);
-		const wchar_t* filterPattern = filter;
+	for (int i = 0; i < filterCount; i++) {
+		buffers.push_back(wndInstance->ToUTF16String(filters[i]));
+		auto& buffer = buffers.back();
+
+		// "Name|*.ext" becomes two strings in one buffer, which outlives SetFileTypes.
+		const auto separator = buffer.find(L'|');
+		if (separator != std::wstring::npos)
+			buffer[separator] = L'\0';
+
 		COMDLG_FILTERSPEC spec;
-		spec.pszName = filterName;
-		spec.pszSpec = filterPattern;
+		spec.pszName = buffer.c_str();
+		spec.pszSpec = separator == std::wstring::npos ? buffer.c_str() + buffer.size() : buffer.c_str() + separator + 1;
 		specs.push_back(spec);
 	}
+
 	pfd->SetFileTypes(filterCount, specs.data());
 }
 
@@ -176,10 +184,10 @@ AutoString* GetResults(IFileOpenDialog* pfd, HRESULT* hr, int* resultCount)
 AutoString* PhotinoDialog::ShowOpenFile(AutoString title, AutoString defaultPath, bool multiSelect, AutoString* filters, int filterCount, int* resultCount)
 {
 	HRESULT hr;
-	title = _window->ToUTF16String(title);
-	defaultPath = _window->ToUTF16String(defaultPath);
-	
-	auto* pfd = Create<IFileOpenDialog>(&hr, title, defaultPath);
+	const std::wstring wideTitle = _window->ToUTF16String(title);
+	const std::wstring wideDefaultPath = _window->ToUTF16String(defaultPath);
+
+	auto* pfd = Create<IFileOpenDialog>(&hr, wideTitle.c_str(), wideDefaultPath.c_str());
 
 	if (SUCCEEDED(hr)) {
 		AddFilters(pfd, filters, filterCount, _window);
@@ -207,10 +215,10 @@ AutoString* PhotinoDialog::ShowOpenFile(AutoString title, AutoString defaultPath
 AutoString* PhotinoDialog::ShowOpenFolder(AutoString title, AutoString defaultPath, bool multiSelect, int* resultCount)
 {
 	HRESULT hr;	
-	title = _window->ToUTF16String(title);
-	defaultPath = _window->ToUTF16String(defaultPath);
+	const std::wstring wideTitle = _window->ToUTF16String(title);
+	const std::wstring wideDefaultPath = _window->ToUTF16String(defaultPath);
 
-	auto* pfd = Create<IFileOpenDialog>(&hr, title, defaultPath);
+	auto* pfd = Create<IFileOpenDialog>(&hr, wideTitle.c_str(), wideDefaultPath.c_str());
 
 	if (SUCCEEDED(hr)) {
 		DWORD dwOptions;
@@ -236,9 +244,9 @@ AutoString* PhotinoDialog::ShowOpenFolder(AutoString title, AutoString defaultPa
 AutoString PhotinoDialog::ShowSaveFile(AutoString title, AutoString defaultPath, AutoString* filters, int filterCount)
 {
 	HRESULT hr;
-	title = _window->ToUTF16String(title);
-	defaultPath = _window->ToUTF16String(defaultPath);
-	auto* pfd = Create<IFileSaveDialog>(&hr, title, defaultPath);
+	const std::wstring wideTitle = _window->ToUTF16String(title);
+	const std::wstring wideDefaultPath = _window->ToUTF16String(defaultPath);
+	auto* pfd = Create<IFileSaveDialog>(&hr, wideTitle.c_str(), wideDefaultPath.c_str());
 	if (SUCCEEDED(hr)) {
 		AddFilters(pfd, filters, filterCount, _window);
 
@@ -273,8 +281,8 @@ AutoString PhotinoDialog::ShowSaveFile(AutoString title, AutoString defaultPath,
 
 DialogResult PhotinoDialog::ShowMessage(AutoString title, AutoString text, DialogButtons buttons, DialogIcon icon)
 {
-	title = _window->ToUTF16String(title);
-	text = _window->ToUTF16String(text);
+	const std::wstring wideTitle = _window->ToUTF16String(title);
+	const std::wstring wideText = _window->ToUTF16String(text);
 	NewStyleContext ctx;
 
 	UINT flags = {};
@@ -295,7 +303,7 @@ DialogResult PhotinoDialog::ShowMessage(AutoString title, AutoString text, Dialo
 		case DialogButtons::AbortRetryIgnore: flags |= MB_ABORTRETRYIGNORE; break;
 	}
 
-	const auto result = MessageBoxW(_window->getHwnd(), text, title, flags);
+	const auto result = MessageBoxW(_window->getHwnd(), wideText.c_str(), wideTitle.c_str(), flags);
 
 	switch (result) {
 		case IDCANCEL: return DialogResult::Cancel;

@@ -48,6 +48,14 @@ static const wchar_t* ReasonPhrase(int status)
 	}
 }
 
+// A heap copy of a wide string, for the pointers a window keeps for its whole life.
+static wchar_t* DuplicateWide(const std::wstring& value)
+{
+	auto* copy = new wchar_t[value.size() + 1];
+	wmemcpy(copy, value.c_str(), value.size() + 1);
+	return copy;
+}
+
 // The request's headers, as the "Name: value" lines a scheme handler sees.
 static std::wstring HeadersToString(ICoreWebView2HttpRequestHeaders* headers)
 {
@@ -145,20 +153,22 @@ Photino::Photino(PhotinoInitParams* initParams)
 		exit(0);
 	}
 
-	_windowTitle = new wchar_t[256];
 	if (initParams->Title != NULL)
 	{
-		AutoString wTitle = ToUTF16String(initParams->Title);
+		const std::wstring wTitle = ToUTF16String(initParams->Title);
 		if (initParams->NotificationsEnabled)
 		{
 			WinToast::instance()->setAppName(wTitle);
 			if (_notificationRegistrationId == NULL)
 				WinToast::instance()->setAppUserModelId(wTitle);
 		}
-		wcscpy(_windowTitle, wTitle);
+		_windowTitle = DuplicateWide(wTitle);
 	}
 	else
+	{
+		_windowTitle = new wchar_t[1];
 		_windowTitle[0] = 0;
+	}
 
 	_startUrl = NULL;
 	if (initParams->StartUrl != NULL)
@@ -184,39 +194,19 @@ Photino::Photino(PhotinoInitParams* initParams)
 
 	_temporaryFilesPath = NULL;
 	if (initParams->TemporaryFilesPath != NULL)
-	{
-		_temporaryFilesPath = new wchar_t[256];
-		if (_temporaryFilesPath == NULL) exit(0);
-		AutoString wTemporaryFilesPath = ToUTF16String(initParams->TemporaryFilesPath);
-		wcscpy(_temporaryFilesPath, wTemporaryFilesPath);
-	}
+		_temporaryFilesPath = DuplicateWide(ToUTF16String(initParams->TemporaryFilesPath));
 
 	_userAgent = NULL;
 	if (initParams->UserAgent != NULL)
-	{
-		AutoString wUserAgent = ToUTF16String(initParams->UserAgent);
-		_userAgent = new wchar_t[wcslen(wUserAgent) + 1];
-		if (_userAgent == NULL) exit(0);
-		wcscpy(_userAgent, wUserAgent);
-	}
+		_userAgent = DuplicateWide(ToUTF16String(initParams->UserAgent));
 
 	_browserControlInitParameters = NULL;
 	if (initParams->BrowserControlInitParameters != NULL)
-	{
-		AutoString wBrowserControlInitParameters = ToUTF16String(initParams->BrowserControlInitParameters);
-		_browserControlInitParameters = new wchar_t[wcslen(wBrowserControlInitParameters) + 1];
-		if (_browserControlInitParameters == NULL) exit(0);
-		wcscpy(_browserControlInitParameters, wBrowserControlInitParameters);
-	}
+		_browserControlInitParameters = DuplicateWide(ToUTF16String(initParams->BrowserControlInitParameters));
 
 	_notificationRegistrationId = NULL;
 	if (initParams->NotificationRegistrationId != NULL)
-	{
-		AutoString wNotificationRegistrationId = ToUTF16String(initParams->NotificationRegistrationId);
-		_notificationRegistrationId = new wchar_t[wcslen(wNotificationRegistrationId) + 1];
-		if (_notificationRegistrationId == NULL) exit(0);
-		wcscpy(_notificationRegistrationId, wNotificationRegistrationId);
-	}
+		_notificationRegistrationId = DuplicateWide(ToUTF16String(initParams->NotificationRegistrationId));
 
 
 	_transparentEnabled = initParams->Transparent;
@@ -254,12 +244,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 	for (int i = 0; i < 16; ++i)
 	{
 		if (initParams->CustomSchemeNames[i] != NULL)
-		{
-			wchar_t* name = new wchar_t[50];
-			AutoString wCustomSchemeNames = ToUTF16String(initParams->CustomSchemeNames[i]);
-			wcscpy(name, wCustomSchemeNames);
-			_customSchemeNames.push_back(name);
-		}
+			_customSchemeNames.push_back(DuplicateWide(ToUTF16String(initParams->CustomSchemeNames[i])));
 	}
 
 	_parent = initParams->ParentInstance;
@@ -327,10 +312,7 @@ Photino::Photino(PhotinoInitParams* initParams)
 	hwndToPhotino[_hWnd] = this;
 
 	if (initParams->WindowIconFile != NULL)
-	{
-		AutoString wWindowIconFile = ToUTF16String(initParams->WindowIconFile);
-		Photino::SetIconFile(wWindowIconFile);
-	}
+		Photino::SetIconFile(initParams->WindowIconFile);
 		
 
 	if (initParams->CenterOnInitialize)
@@ -370,6 +352,11 @@ Photino::~Photino()
 	if (_startString != NULL) delete[](char*)_startString;
 	if (_temporaryFilesPath != NULL) delete[]_temporaryFilesPath;
 	if (_windowTitle != NULL) delete[]_windowTitle;
+	if (_userAgent != NULL) delete[]_userAgent;
+	if (_browserControlInitParameters != NULL) delete[]_browserControlInitParameters;
+	if (_notificationRegistrationId != NULL) delete[]_notificationRegistrationId;
+	if (_iconFileName != NULL) delete[]_iconFileName;
+	for (auto* scheme : _customSchemeNames) delete[]scheme;
 	if (_notificationsEnabled && _toastHandler != NULL) delete _toastHandler;
 }
 
@@ -473,11 +460,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		callback();
 		InvokeWaitInfo* waitInfo = (InvokeWaitInfo*)lParam;
 		{
+			// Notified while the lock is held: the caller frees this record as soon as it wakes, and
+			// touching the condition variable after that would use freed memory.
 			std::lock_guard<std::mutex> guard(invokeLockMutex);
 			waitInfo->isCompleted = true;
+			waitInfo->completionNotifier.notify_one();
 		}
-		waitInfo->completionNotifier.notify_one();
-		//delete waitInfo; ?
 		return 0;
 	}
 	case WM_GETMINMAXINFO:
@@ -731,14 +719,14 @@ void Photino::GetZoom(int* zoom)
 
 void Photino::NavigateToString(AutoString content)
 {
-	content = ToUTF16String(content);
-	_webviewWindow->NavigateToString(content);
+	const std::wstring wide = ToUTF16String(content);
+	_webviewWindow->NavigateToString(wide.c_str());
 }
 
 void Photino::NavigateToUrl(AutoString url)
 {
-	url = ToUTF16String(url);
-	_webviewWindow->Navigate(url);
+	const std::wstring wide = ToUTF16String(url);
+	_webviewWindow->Navigate(wide.c_str());
 }
 
 void Photino::Restore()
@@ -748,8 +736,8 @@ void Photino::Restore()
 
 void Photino::SendWebMessage(AutoString message)
 {
-	message = ToUTF16String(message);
-	_webviewWindow->PostWebMessageAsString(message);
+	const std::wstring wide = ToUTF16String(message);
+	_webviewWindow->PostWebMessageAsString(wide.c_str());
 }
 
 
@@ -800,8 +788,11 @@ void Photino::SetFullScreen(bool fullScreen)
 
 void Photino::SetIconFile(AutoString filename)
 {
-	HICON iconSmall = (HICON)LoadImage(NULL, filename, IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
-	HICON iconBig = (HICON)LoadImage(NULL, filename, IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
+	// The path arrives as UTF-8, and the window keeps using it for later toasts, so it is kept.
+	const std::wstring wide = ToUTF16String(filename);
+
+	HICON iconSmall = (HICON)LoadImage(NULL, wide.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
+	HICON iconBig = (HICON)LoadImage(NULL, wide.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_LOADTRANSPARENT | LR_SHARED);
 
 	if (iconSmall && iconBig)
 	{
@@ -809,7 +800,8 @@ void Photino::SetIconFile(AutoString filename)
 		SendMessage(_hWnd, WM_SETICON, ICON_BIG, (LPARAM)iconBig);
 	}
 
-	this->_iconFileName = filename;
+	delete[] this->_iconFileName;
+	this->_iconFileName = DuplicateWide(wide);
 }
 
 void Photino::SetMinimized(bool minimized)
@@ -874,21 +866,15 @@ void Photino::SetSize(int width, int height)
 
 void Photino::SetTitle(AutoString title)
 {
-	title = ToUTF16String(title);
-	if (wcslen(title) > 255)
-	{
-		for (int i = 0; i < 256; i++)
-			_windowTitle[i] = title[i];
-		_windowTitle[255] = 0;
-	}
-	else
-		wcscpy(_windowTitle, title);
-	SetWindowText(_hWnd, title);
+	const std::wstring wide = ToUTF16String(title);
+	delete[] _windowTitle;
+	_windowTitle = DuplicateWide(wide);
+	SetWindowText(_hWnd, wide.c_str());
 	if (_notificationsEnabled)
 	{
-		WinToast::instance()->setAppName(title);
+		WinToast::instance()->setAppName(wide);
 		if (_notificationRegistrationId == NULL)
-			WinToast::instance()->setAppUserModelId(title);
+			WinToast::instance()->setAppUserModelId(wide);
 	}
 }
 
@@ -914,13 +900,13 @@ void Photino::SetZoom(int zoom)
 
 void Photino::ShowNotification(AutoString title, AutoString body)
 {
-	title = ToUTF16String(title);
-	body = ToUTF16String(body);
+	const std::wstring wideTitle = ToUTF16String(title);
+	const std::wstring wideBody = ToUTF16String(body);
 	if (_notificationsEnabled && WinToast::isCompatible())
 	{
 		WinToastTemplate toast = WinToastTemplate(WinToastTemplate::ImageAndText02);
-		toast.setTextField(title, WinToastTemplate::FirstLine);
-		toast.setTextField(body, WinToastTemplate::SecondLine);
+		toast.setTextField(wideTitle, WinToastTemplate::FirstLine);
+		toast.setTextField(wideBody, WinToastTemplate::SecondLine);
 		if (this->_iconFileName != NULL)
 			toast.setImagePath(this->_iconFileName);
 		WinToast::instance()->showToast(toast, _toastHandler);
@@ -1010,23 +996,21 @@ AutoString Photino::ToUTF8String(AutoString source)
 	}
 	return response;
 }
-AutoString Photino::ToUTF16String(AutoString source)
+std::wstring Photino::ToUTF16String(AutoString source)
 {
-	AutoString response;
-	std::wstring* wideBuffer = new std::wstring();
-	int inLen = (int)strlen((char*)source);	
+	if (source == nullptr)
+		return {};
+
+	int inLen = (int)strlen((char*)source);
 	int result = MultiByteToWideChar(CP_UTF8, 0, (char*)source, inLen, NULL, 0);
-	if (result < 0)
-	{
-		response = (AutoString)"UTF8 to UTF16 convert failed";
-	}
-	else
-	{
-		wideBuffer->resize(result, 0);
-		result = MultiByteToWideChar(CP_UTF8, 0, (char*)source, inLen, &(*wideBuffer)[0], result);
-		response = (AutoString)wideBuffer->c_str();
-	}
-	return response;
+
+	// Zero is the failure, not a negative: the call reports how many wide characters it needs.
+	if (result <= 0)
+		return L"UTF8 to UTF16 convert failed";
+
+	std::wstring wide((size_t)result, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, (char*)source, inLen, &wide[0], result);
+	return wide;
 }
 
 void Photino::AttachWebView()
@@ -1358,8 +1342,9 @@ void Photino::SetWebView2RuntimePath(AutoString pathToWebView2)
 {
 	if (pathToWebView2 != NULL)
 	{
-        pathToWebView2 = ToUTF16String(pathToWebView2);
-		wcsncpy(_webview2RuntimePath, pathToWebView2, _countof(_webview2RuntimePath));
+		const std::wstring wide = ToUTF16String(pathToWebView2);
+		wcsncpy(_webview2RuntimePath, wide.c_str(), _countof(_webview2RuntimePath));
+		_webview2RuntimePath[_countof(_webview2RuntimePath) - 1] = 0;
 	}
 }
 
