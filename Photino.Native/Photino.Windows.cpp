@@ -745,8 +745,8 @@ bool Photino::ExecuteScript(AutoString script)
 	if (!_webviewWindow)
 		return false;
 
-	script = ToUTF16String(script);
-	return SUCCEEDED(_webviewWindow->ExecuteScript(script, Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+	const std::wstring wide = ToUTF16String(script);
+	return SUCCEEDED(_webviewWindow->ExecuteScript(wide.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
 		[](HRESULT errorCode, LPCWSTR resultObjectAsJson) -> HRESULT
 		{
 			return S_OK;
