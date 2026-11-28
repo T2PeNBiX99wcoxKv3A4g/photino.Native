@@ -167,7 +167,7 @@ Photino::Photino(PhotinoInitParams *initParams) : _webview(nullptr)
 	_parent = initParams->ParentInstance;
 
 	_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-	_dialog = new PhotinoDialog(this);
+	_dialog = new PhotinoDialog();
 
 	if (initParams->FullScreen)
 		SetFullScreen(true);

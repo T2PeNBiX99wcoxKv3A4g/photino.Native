@@ -41,8 +41,8 @@ enum class DialogIcon
 class PhotinoDialog
 {
 public:
-#if defined(_WIN32) || defined(__linux__)
-	explicit PhotinoDialog(Photino *window);
+#ifdef _WIN32
+	PhotinoDialog(Photino *window);
 #else
 	PhotinoDialog();
 #endif
@@ -61,8 +61,6 @@ protected:
 	NSImage *_warningIcon;
 #elif _WIN32
 	Photino *_window;
-#elif defined(__linux__)
-	Photino *_window = nullptr;
 #endif
 };
 
