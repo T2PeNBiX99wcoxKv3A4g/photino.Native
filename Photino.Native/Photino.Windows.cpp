@@ -163,24 +163,23 @@ Photino::Photino(PhotinoInitParams* initParams)
 	_startUrl = NULL;
 	if (initParams->StartUrl != NULL)
 	{
-		// The URL is as long as the caller's: a fixed buffer would be overwritten by a long one.
-		size_t startUrlLength = wcslen(initParams->StartUrl);
-		_startUrl = new wchar_t[startUrlLength + 1];
+		// StartUrl arrives as UTF-8 (the managed side marshals it as LPUTF8Str) and is converted to
+		// UTF-16 later, in NavigateToUrl. Measuring it with wcslen/wcscpy walks past the single byte
+		// that ends a UTF-8 string, which is the heap corruption long URLs used to cause.
+		size_t startUrlLength = strlen((char*)initParams->StartUrl);
+		_startUrl = (AutoString)new char[startUrlLength + 1];
 		if (_startUrl == NULL) exit(0);
-		//AutoString wStartUrl = ToUTF16String(initParams->StartUrl);	//Conversion is done in Navigate method. Don't do it twice
-		//wcscpy(_startUrl, wStartUrl);
-		wcscpy_s(_startUrl, startUrlLength + 1, initParams->StartUrl);
+		strcpy((char*)_startUrl, (char*)initParams->StartUrl);
 	}
 
 	_startString = NULL;
 	if (initParams->StartString != NULL)
 	{
-		//AutoString wStartString = ToUTF16String(initParams->StartString);	//Conversion is done in Navigate method. Don't do it twice
-		//_startString = new wchar_t[wcslen(wStartString) + 1];
-		_startString = new wchar_t[wcslen(initParams->StartString) + 1];
+		// StartString is UTF-8 too; NavigateToString converts it later.
+		size_t startStringLength = strlen((char*)initParams->StartString);
+		_startString = (AutoString)new char[startStringLength + 1];
 		if (_startString == NULL) exit(0);
-		//wcscpy(_startString, wStartString);
-		wcscpy(_startString, initParams->StartString);
+		strcpy((char*)_startString, (char*)initParams->StartString);
 	}
 
 	_temporaryFilesPath = NULL;
@@ -367,8 +366,8 @@ Photino::Photino(PhotinoInitParams* initParams)
 
 Photino::~Photino()
 {
-	if (_startUrl != NULL) delete[]_startUrl;
-	if (_startString != NULL) delete[]_startString;
+	if (_startUrl != NULL) delete[](char*)_startUrl;		// allocated as a UTF-8 char[] above
+	if (_startString != NULL) delete[](char*)_startString;
 	if (_temporaryFilesPath != NULL) delete[]_temporaryFilesPath;
 	if (_windowTitle != NULL) delete[]_windowTitle;
 	if (_notificationsEnabled && _toastHandler != NULL) delete _toastHandler;
@@ -1077,6 +1076,11 @@ void Photino::AttachWebView()
 			auto registration = Microsoft::WRL::Make<CoreWebView2CustomSchemeRegistration>(scheme);
 			registration->put_TreatAsSecure(TRUE);
 			registration->put_HasAuthorityComponent(TRUE);
+
+			// Any page may read the scheme's answers; the scheme only ever serves this app's own data.
+			LPCWSTR allowedOrigins[] = { L"*" };
+			registration->SetAllowedOrigins(1, allowedOrigins);
+
 			registrations.push_back(registration);
 		}
 
