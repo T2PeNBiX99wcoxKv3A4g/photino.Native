@@ -222,6 +222,9 @@ Photino::Photino(PhotinoInitParams* initParams)
     _ignoreCertificateErrorsEnabled = initParams->IgnoreCertificateErrorsEnabled;
 	_notificationsEnabled = initParams->NotificationsEnabled;
 
+	// Nothing has an icon until one is set; the notification path and the destructor read this.
+	_iconFileName = NULL;
+
 	_zoom = initParams->Zoom;
 	_minWidth = initParams->MinWidth;
 	_minHeight = initParams->MinHeight;
